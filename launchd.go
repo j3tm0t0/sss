@@ -21,6 +21,22 @@ func xmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
+// stableBrewPath maps a Homebrew Cellar path (<prefix>/Cellar/sss/<ver>/bin/sss)
+// to the version-independent symlink <prefix>/bin/sss. The Cellar path
+// disappears on `brew upgrade`, which would leave the plist pointing nowhere.
+// Any other path is returned unchanged.
+func stableBrewPath(exe string) string {
+	prefix, _, ok := strings.Cut(exe, "/Cellar/")
+	if !ok {
+		return exe
+	}
+	link := filepath.Join(prefix, "bin", filepath.Base(exe))
+	if real, err := filepath.EvalSymlinks(link); err == nil && real == exe {
+		return link
+	}
+	return exe
+}
+
 func installAgent(interval int) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -29,6 +45,7 @@ func installAgent(interval int) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
+	exe = stableBrewPath(exe)
 	logPath := filepath.Join(homeDir(), "Library", "Logs", "sss.log")
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

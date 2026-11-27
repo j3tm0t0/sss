@@ -204,3 +204,36 @@ func TestFreshTOTPSkipsUsedStep(t *testing.T) {
 		t.Error("blocked on a far-future lastStep")
 	}
 }
+
+func TestStableBrewPath(t *testing.T) {
+	prefix := t.TempDir()
+	cellar := filepath.Join(prefix, "Cellar", "sss", "0.1.0", "bin")
+	if err := os.MkdirAll(cellar, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(cellar, "sss")
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// t.TempDir may itself sit behind a symlink (/var -> /private/var).
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	prefix, _, _ = strings.Cut(exe, "/Cellar/")
+	if err := os.MkdirAll(filepath.Join(prefix, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(prefix, "bin", "sss")
+	if got := stableBrewPath(exe); got != exe {
+		t.Errorf("no symlink: got %s, want %s", got, exe)
+	}
+	if err := os.Symlink(exe, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := stableBrewPath(exe); got != link {
+		t.Errorf("got %s, want %s", got, link)
+	}
+	if got := stableBrewPath("/usr/local/bin/sss"); got != "/usr/local/bin/sss" {
+		t.Errorf("non-brew path changed: %s", got)
+	}
+}

@@ -8,8 +8,12 @@ IAM のアクセスキーと TOTP のシードは macOS の login keychain (serv
 ## インストール
 
 ```sh
-go install github.com/j3tm0t0/sss@latest   # または clone して go install .
+brew install j3tm0t0/tap/sss
+# または
+go install github.com/j3tm0t0/sss@latest   # clone して go install . でもよい
 ```
+
+brew で入れた場合、`sss install` は `<prefix>/bin/sss` のパスを plist に書くので、`brew upgrade` してもエージェントは動き続ける (upgrade 後に `sss install` を打ち直す必要はない)。
 
 ## 初期設定
 
