@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 import (
@@ -17,17 +19,6 @@ const (
 	// A keychain dialog nobody answers (e.g. under launchd) must not hang forever.
 	securityTimeout = 2 * time.Minute
 )
-
-// Secret is stored as one generic password item per profile in the login
-// keychain. The creating application (/usr/bin/security) is trusted by the
-// item ACL, so launchd can read it without a prompt. The flip side is that any
-// process running as this user can read it through the same command.
-type Secret struct {
-	AccessKeyID     string `json:"access_key_id"`
-	SecretAccessKey string `json:"secret_access_key"`
-	MFASerial       string `json:"mfa_serial"`
-	TOTPSecret      string `json:"totp_secret"`
-}
 
 func runSecurity(stdin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), securityTimeout)
@@ -125,7 +116,7 @@ func deleteSecret(kc, account string) error {
 // is first written and verified under a temporary account, which also proves
 // the keychain is writable, and only then replaces the real item. -U is not
 // used because changing an existing item's ACL can block on a dialog.
-func storeSecret(profile string, s *Secret) error {
+func storeSecret(profile string, s *Secret, _ string) error {
 	kc, err := loginKeychain()
 	if err != nil {
 		return err
@@ -145,3 +136,23 @@ func storeSecret(profile string, s *Secret) error {
 	}
 	return deleteSecret(kc, tmp)
 }
+
+// removeSecrets deletes a profile's keychain items, including a leftover
+// temporary one from an interrupted init.
+func removeSecrets(profile string) error {
+	kc, err := loginKeychain()
+	if err != nil {
+		return err
+	}
+	for _, account := range []string{profile, profile + ".new"} {
+		if err := deleteSecret(kc, account); err != nil {
+			return fmt.Errorf("keychain %s/%s: %w", keychainService, account, err)
+		}
+	}
+	return nil
+}
+
+// readMFACLI reads a TOTP seed stored by `mfa set <key>`.
+func readMFACLI(key string) (string, error) { return readKeychain("mfa.cli", key) }
+
+const secretStoreName = "keychain"

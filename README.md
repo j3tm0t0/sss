@@ -3,7 +3,7 @@ STS Session Sustainer
 
 MFA 付きの STS セッショントークン (`sts get-session-token`) を取得し、`~/.aws/credentials` の指定プロファイルを書き換える。`sesstok $(uvx mfa otp xxx)` を 1 コマンドにまとめたもの。
 
-IAM のアクセスキーと TOTP のシードは macOS の login keychain (service `sss`) に置く。launchd のエージェントは GUI のログインセッションで動き、そこでは keychain がアンロック済みなので、定期実行ならパスワードを聞かれない。SSH 越しの作業では keychain に触らず、更新済みの `~/.aws/credentials` を読むだけで済む。
+IAM のアクセスキーと TOTP のシードは macOS の login keychain (service `sss`) に置く (Linux は後述)。launchd のエージェントは GUI のログインセッションで動き、そこでは keychain がアンロック済みなので、定期実行ならパスワードを聞かれない。SSH 越しの作業では keychain に触らず、更新済みの `~/.aws/credentials` を読むだけで済む。
 
 ## インストール
 
@@ -77,7 +77,25 @@ sss remove old-org-mfa   # keychain と設定から削除 (credentials のセク
 
 同時に複数の sss が動いたときは、`~/.config/sss/lock` のロックで 1 つずつ実行する。同じ MFA デバイスで同じ TOTP コードを 2 回使うと AWS が拒否するので、前回と同じ 30 秒の区間なら次の区間まで待つ。
 
-## launchd で定期実行
+## Linux (ヘッドレス)
+
+keychain の代わりに `~/.config/sss/secrets/<profile>.json` (権限 0600) に IAM キーと TOTP シードを置き、定期実行は systemd の user timer で行う。macOS 以外で試したのは Ubuntu 26.04 (systemd 259) のみ。
+
+```sh
+sss init example-org-mfa                        # 平文の 0600 ファイル (既定)
+sss init -store systemd-creds example-org-mfa   # systemd-creds で暗号化
+sss install                                    # ~/.config/systemd/user/sss.{service,timer}
+sudo loginctl enable-linger $USER              # ログアウト後・再起動後も動かす
+journalctl --user -u sss                       # ログ。通知の代わりにここへ出る
+```
+
+- 平文のファイルは、同じユーザーのプロセスなら読める。平文の `~/.aws/credentials` と同じ条件なので、リスクは変わらない
+- `-store systemd-creds` は `systemd-creds encrypt --user` を使う (systemd 256 以降)。ディスクごと持ち出されたときには効くが、同じホストの同じユーザーには効かない。TPM2 があれば鍵はそこに結びつく
+- `-store` を省略した再実行は、そのプロファイルの今の保護方式のまま。方式を変えるときだけ指定する
+- `-mfa-key` (`mfa set` の取り込み) は macOS の keychain を読むので Linux では使えない
+- `notify-send` と D-Bus のセッションがあれば通知を出し、無ければ stderr (= journal) に出す
+
+## launchd で定期実行 (macOS)
 
 ```sh
 sss install                 # 900 秒ごと + ログイン時に sss refresh -notify

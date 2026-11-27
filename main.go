@@ -1,7 +1,7 @@
 // sss (STS Session Sustainer) keeps MFA-authenticated STS session tokens in
 // ~/.aws/credentials fresh, reading long-term keys and TOTP seeds from the
-// macOS keychain. Run it from a LaunchAgent so it works while SSH sessions
-// cannot unlock the keychain.
+// macOS keychain (or a 0600 file on Linux). Run it from a LaunchAgent or a
+// systemd user timer so it works while SSH sessions cannot unlock the keychain.
 package main
 
 import (
@@ -173,11 +173,6 @@ func tokenSHA256(token string) string {
 
 func logf(format string, args ...any) {
 	fmt.Printf("%s "+format+"\n", append([]any{time.Now().Format(time.RFC3339)}, args...)...)
-}
-
-func notify(msg string) {
-	script := fmt.Sprintf("display notification %q with title \"sss\"", msg)
-	_ = exec.Command("/usr/bin/osascript", "-e", script).Run()
 }
 
 // needsRefresh also checks the credentials file, because another tool
@@ -375,13 +370,14 @@ func cmdInit(args []string) error {
 	mfaKey := fs.String("mfa-key", "", "import the TOTP seed stored by 'mfa set <key>' (keychain service mfa.cli)")
 	accessKeyID := fs.String("access-key-id", "", "IAM access key ID")
 	mfaSerial := fs.String("mfa-serial", "", "MFA device ARN")
+	store := fs.String("store", "", "Linux only: protect the secret with \"file\" (plain 0600) or \"systemd-creds\" (default: keep the profile's current setting, else file)")
 	duration := fs.Int("duration", 0, "session duration in seconds (default 129600)")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `usage: sss init [flags] <profile>
        sss init -rc <sesstok rc> [-mfa-key <key>] [profile]
 
 Values not given by flags or -rc are prompted for (secrets without echo).
-For a profile already in the keychain, an empty answer keeps the stored value,
+For a profile already stored, an empty answer keeps the stored value,
 so "sss init <profile>" also rotates the access key.`)
 		fs.PrintDefaults()
 	}
@@ -416,7 +412,7 @@ so "sss init <profile>" also rotates the access key.`)
 		return err
 	}
 
-	// Values already in the keychain become defaults for the prompts.
+	// Values already stored become defaults for the prompts.
 	cur, err := loadSecret(profile)
 	if err != nil {
 		// A previous init may have stopped after writing only the temporary item.
@@ -431,7 +427,7 @@ so "sss init <profile>" also rotates the access key.`)
 		sec.MFASerial = *mfaSerial
 	}
 	if *mfaKey != "" {
-		if sec.TOTPSecret, err = readKeychain("mfa.cli", *mfaKey); err != nil {
+		if sec.TOTPSecret, err = readMFACLI(*mfaKey); err != nil {
 			return err
 		}
 	}
@@ -469,12 +465,12 @@ so "sss init <profile>" also rotates the access key.`)
 	if _, err := decodeTOTPSecret(sec.TOTPSecret); err != nil {
 		return err
 	}
-	if *sec == *cur {
-		fmt.Println("keychain already has these values; not rewriting it")
-	} else if err := storeSecret(profile, sec); err != nil {
+	if *sec == *cur && *store == "" {
+		fmt.Println("the secret store already has these values; not rewriting it")
+	} else if err := storeSecret(profile, sec, *store); err != nil {
 		return err
 	} else {
-		fmt.Printf("stored %s in keychain (service %q)\n", profile, keychainService)
+		fmt.Printf("stored %s in %s\n", profile, secretStoreName)
 	}
 
 	release, err := lockState()
@@ -513,14 +509,8 @@ func cmdRemove(args []string) error {
 	if err := validateProfileName(profile); err != nil {
 		return err
 	}
-	kc, err := loginKeychain()
-	if err != nil {
+	if err := removeSecrets(profile); err != nil {
 		return err
-	}
-	for _, account := range []string{profile, profile + ".new"} {
-		if err := deleteSecret(kc, account); err != nil {
-			return fmt.Errorf("keychain %s/%s: %w", keychainService, account, err)
-		}
 	}
 	release, err := lockState()
 	if err != nil {
@@ -540,7 +530,7 @@ func cmdRemove(args []string) error {
 	if err := saveJSON(statePath(), state); err != nil {
 		return err
 	}
-	fmt.Printf("removed %s from the keychain and %s\n", profile, configDir())
+	fmt.Printf("removed %s from %s and %s\n", profile, secretStoreName, configDir())
 	return nil
 }
 
@@ -567,9 +557,9 @@ commands:
   status                               show token expirations
   init [-rc <rc>] [-mfa-key <key>] <profile>
                                        register or update a profile (prompts for missing values)
-  remove <profile>                     delete a profile from the keychain and config
+  remove <profile>                     delete a profile from the secret store and config
   otp <profile>                        print the current TOTP code
-  install [-interval sec]              install the LaunchAgent (default every 900s)
+  install [-interval sec]              install the LaunchAgent (macOS) or systemd user timer (Linux) (default every 900s)
   uninstall                            remove the LaunchAgent
 `
 
